@@ -1,5 +1,5 @@
-Warning: truncated output (original token count: 37988)
-Total output lines: 4088
+Warning: truncated output (original token count: 36862)
+Total output lines: 4079
 
 #![forbid(unsafe_code)]
 //! Minimal PostgreSQL wire protocol (v3) server for trit-db.
@@ -34,9 +34,7 @@ use x509_cert::ext::pkix::CrlReason;
 
 const PROTOCOL_V3: i32 = 196_608;
 /// Default limit on concurrently served connections (`0` disables the limit).
-pub const DEFAULT_MAX_CONNECTIONS: usize = 64;
-/// Maximum time a client may leave a connection read idle.
-pub const DEFAULT_CONNECTION_READ_TIMEOUT_MS: u64 = 30_000;
+pub const DEFAULT_MAX_CONNECTIONS: usize = 64;\n/// Maximum time a client may leave a connection read idle.\npub const DEFAULT_CONNECTION_READ_TIMEOUT_MS: u64 = 30_000;
 /// Default milliseconds a connection waits for the shared engine lock.
 pub const DEFAULT_ENGINE_LOCK_TIMEOUT_MS: u64 = 30_000;
 /// Upper bound on the SQL text produced by `Bind` parameter substitution.
@@ -1375,12 +1373,6 @@ fn handle_connection(
     options: Arc<ServerOptions>,
     tls: Option<Arc<TlsReloader>>,
 ) -> Result<(), PgError> {
-    // A connection occupies a slot before its startup packet and credentials
-    // can be inspected. Bound reads so silent or partial clients cannot hold
-    // every slot forever.
-    stream.set_read_timeout(Some(Duration::from_millis(
-        DEFAULT_CONNECTION_READ_TIMEOUT_MS,
-    )))?;
     // Postgres-style clients send one small message per round trip; leaving
     // Nagle on makes every response wait for the peer's delayed ACK (~40 ms on
     // Linux). Disable it per connection.
@@ -1482,7 +1474,106 @@ fn handle_connection(
                 describe(stream, &mut guard, &prepared, &portals, &payload)?;
             }
             b'E' => {
-                let Some(mut g…7988 tokens truncated…
+                let Some(mut guard) = acquire_engine(stream, &engine, &options, tx_status)? else {
+                    continue;
+                };
+                guard.set_deadline(options.query_timeout.map(|budget| Instant::now() + budget));
+                execute_portal(stream, &mut guard, &mut portals, &payload, &mut tx_status)?;
+                guard.set_deadline(None);
+            }
+            b'C' => close_portal(stream, &mut prepared, &mut portals, &payload)?,
+            b'H' => {}
+            other => {
+                write_error(
+                    stream,
+                    &format!("unsupported message type {}", other as char),
+                )?;
+                write_message(stream, b'Z', &[tx_status.byte()])?;
+            }
+        }
+    }
+}
+
+/// Reads the startup message (handling `SSLRequest`), returning `false` when
+/// the client disconnected cleanly.
+fn read_startup(stream: &mut dyn ReadWrite) -> Result<Startup, PgError> {
+    let mut length = [0u8; 4];
+    if stream.read_exact(&mut length).is_err() {
+        return Ok(Startup::Closed);
+    }
+    let length = i32::from_be_bytes(length);
+    if !(8..=1_000_000).contains(&length) {
+        return Err(PgError::Protocol(format!("bad startup length {length}")));
+    }
+    let mut body = vec![0u8; (length - 4) as usize];
+    stream.read_exact(&mut body)?;
+    let protocol = i32::from_be_bytes([body[0], body[1], body[2], body[3]]);
+    if protocol == SSL_REQUEST {
+        return Ok(Startup::SslRequest);
+    }
+    if protocol != PROTOCOL_V3 {
+        return Err(PgError::Protocol(format!(
+            "unsupported protocol version {protocol}"
+        )));
+    }
+    // The rest is key\0value\0...\0; keep the `user` parameter.
+    let user = parse_startup_user(&body);
+    Ok(Startup::Plain { user })
+}
+
+/// Reads one backend message, returning `None` on clean EOF.
+fn read_message(stream: &mut dyn ReadWrite) -> Result<Option<(u8…6862 tokens truncated…tr(&copy_literal_value(value.as_deref(), types[index]));
+                }
+                batch.push(')');
+                batched += 1;
+                if inserted + batched > MAX_COPY_ROWS {
+                    return copy_failed(
+                        stream,
+                        &format!("COPY inserts more than {MAX_COPY_ROWS} rows"),
+                    );
+                }
+                if batched >= 1024 || batch.len() >= MAX_COPY_BATCH_BYTES {
+                    batch.push(';');
+                    if let Err(error) = engine.execute_script(&batch) {
+                        return copy_failed_sql(stream, &error);
+                    }
+                    inserted += batched;
+                    batch.clear();
+                    batched = 0;
+                }
+            }
+            b'c' => break,
+            b'f' => {
+                let message = String::from_utf8_lossy(&payload)
+                    .trim_end_matches('\0')
+                    .to_string();
+                return copy_failed(stream, &message);
+            }
+            other => {
+                return Err(PgError::Protocol(format!(
+                    "unexpected message {} during COPY",
+                    other as char
+                )));
+            }
+        }
+    }
+    if batched > 0 {
+        batch.push(';');
+        if let Err(error) = engine.execute_script(&batch) {
+            return copy_failed_sql(stream, &error);
+        }
+        inserted += batched;
+    }
+    let tag = format!("COPY {inserted}\0");
+    write_message(stream, b'C', tag.as_bytes())?;
+    Ok(true)
+}
+
+fn copy_out_csv(
+    stream: &mut dyn ReadWrite,
+    table: &Table,
+    indices: &[usize],
+    columns: &[String],
     options: &CopyOptions,
 ) -> Result<bool, PgError> {
     let mut payload = Vec::with_capacity(3 + columns.len() * 2);
@@ -3186,4 +3277,3 @@ mod security_tests {
         assert!(sql.ends_with(", 7"), "escaped quotes confused $1: {sql}");
     }
 }
-
